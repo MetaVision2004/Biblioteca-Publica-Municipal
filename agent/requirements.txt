@@ -1,8 +1,9 @@
 google-adk==1.0.0
-fastapi==0.115.0
+fastapi==0.165.0
+starlette==1.10.0
 uvicorn[standard]==0.34.0
 psycopg[binary]==3.2.3
-pydantic==2.9.2
-python-dotenv==1.1.1
-cryptography>=42.0.0
+pydantic==2.14.4
+python-dotenv==1.2.2
 deprecated==1.2.18
+mcp==1.30.0

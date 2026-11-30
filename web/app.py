@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import smtplib
@@ -5,34 +6,59 @@ import threading
 import time
 from datetime import date, timedelta
 from email.message import EmailMessage
-
-import psycopg
-from psycopg.rows import dict_row
-import requests
-from dotenv import load_dotenv
 from functools import wraps
 
-from flask import Flask, flash, redirect, render_template, request, session, url_for
+import psycopg
+import requests
+from dotenv import load_dotenv
+from flask import (
+    Flask,
+    flash,
+    g,
+    has_request_context,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
+from flask_wtf.csrf import CSRFProtect
+from psycopg.rows import dict_row
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-key")
+SECRET_KEY = os.environ.get("SECRET_KEY", "")
+if len(SECRET_KEY) < 32:
+    raise RuntimeError("SECRET_KEY debe configurarse con al menos 32 caracteres aleatorios")
+app.secret_key = SECRET_KEY
+CSRFProtect(app)
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "0") == "1",
+    SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "1") == "1",
 )
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "")
 AGENT_URL = os.environ.get("AGENT_URL", "http://127.0.0.1:8001")
+AGENT_SHARED_TOKEN = os.environ.get("AGENT_SHARED_TOKEN", "")
+if len(AGENT_SHARED_TOKEN) < 32:
+    raise RuntimeError("AGENT_SHARED_TOKEN debe configurarse con al menos 32 caracteres aleatorios")
+ALLOWED_EMAILS = {
+    email.strip().lower()
+    for email in os.environ.get("ALLOWED_EMAILS", "").split(",")
+    if email.strip()
+}
+if not ALLOWED_EMAILS:
+    raise RuntimeError("ALLOWED_EMAILS debe incluir al menos un correo autorizado")
 SMTP_HOST = os.environ.get("SMTP_HOST", "")
 SMTP_PORT = int(os.environ.get("SMTP_PORT", "587") or "587")
 SMTP_USERNAME = os.environ.get("SMTP_USERNAME", "")
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
 SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "true").strip().lower() in {"1", "true", "yes", "on"}
 SMTP_FROM = os.environ.get("SMTP_FROM") or os.environ.get("EMAIL_FROM", "")
+logger = logging.getLogger(__name__)
 
 
 def supabase_auth(path, payload):
@@ -46,10 +72,29 @@ def supabase_auth(path, payload):
     )
 
 
+def supabase_user(access_token):
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
+        raise RuntimeError("SUPABASE_URL y SUPABASE_ANON_KEY son obligatorias")
+    response = requests.get(
+        f"{SUPABASE_URL}/auth/v1/user",
+        headers={
+            "apikey": SUPABASE_ANON_KEY,
+            "Authorization": f"Bearer {access_token}",
+        },
+        timeout=10,
+    )
+    if not response.ok:
+        return None
+    user = response.json()
+    if str(user.get("email", "")).lower() not in ALLOWED_EMAILS:
+        return None
+    return user
+
+
 def login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if "access_token" not in session:
+        if not session.get("access_token"):
             return redirect(url_for("login", next=request.path))
         return view(*args, **kwargs)
 
@@ -59,36 +104,56 @@ def login_required(view):
 @app.before_request
 def require_login():
     public_endpoints = {"health", "login", "registro", "static"}
-    if request.endpoint not in public_endpoints and "access_token" not in session:
+    if request.endpoint in public_endpoints:
+        return None
+    access_token = session.get("access_token")
+    if not access_token:
         return redirect(url_for("login", next=request.path))
+    try:
+        user = supabase_user(access_token)
+    except requests.RequestException:
+        logger.exception("No se pudo validar la sesión con Supabase Auth")
+        return "El servicio de autenticación no está disponible.", 503
+    except RuntimeError:
+        logger.exception("La configuración de Supabase Auth no es válida")
+        return "El servicio de autenticación no está configurado.", 503
+    if not user:
+        session.clear()
+        return redirect(url_for("login", next=request.path))
+    session["user"] = user
+    return None
 
 
 def get_conn():
     if not DATABASE_URL:
         raise RuntimeError("DATABASE_URL no está configurada para Supabase")
-    return psycopg.connect(DATABASE_URL, row_factory=dict_row)
+    conn = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+    if has_request_context():
+        g.setdefault("_db_connections", []).append(conn)
+    return conn
+
+
+@app.teardown_request
+def close_request_connections(_error=None):
+    for conn in g.pop("_db_connections", []):
+        conn.close()
 
 
 def ensure_schema():
-    """Create new objects and columns when an existing Docker volume is reused."""
-    conn = get_conn()
-    with conn.cursor() as cur:
-        cur.execute("""CREATE TABLE IF NOT EXISTS reservas (
-            id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-            usuario_id INT NOT NULL,
-            libro_id INT NOT NULL,
-            fecha_reserva TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-            estado VARCHAR(20) NOT NULL DEFAULT 'activa' CHECK (estado IN ('activa', 'notificada', 'cancelada')),
-            FOREIGN KEY (usuario_id) REFERENCES usuarios(id),
-            FOREIGN KEY (libro_id) REFERENCES libros(id)
-        )""")
+    """Apply additive upgrades when an existing database is reused."""
+    with get_conn() as conn, conn.cursor() as cur:
         for definition in (
             "ADD COLUMN IF NOT EXISTS confirmacion_enviada BOOLEAN NOT NULL DEFAULT FALSE",
             "ADD COLUMN IF NOT EXISTS aviso_vencimiento_enviado BOOLEAN NOT NULL DEFAULT FALSE",
         ):
             cur.execute(f"ALTER TABLE prestamos {definition}")
-    conn.commit()
-    conn.close()
+        cur.execute(
+            "ALTER TABLE reservas DROP CONSTRAINT IF EXISTS reservas_usuario_id_libro_id_estado_key"
+        )
+        cur.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS reservas_usuario_libro_activa_key
+               ON reservas (usuario_id, libro_id) WHERE estado='activa'"""
+        )
 
 
 def enviar_correo(destinatario, asunto, html):
@@ -106,14 +171,16 @@ def enviar_correo(destinatario, asunto, html):
             message.set_content(plain_text or asunto)
             message.add_alternative(html, subtype="html")
 
-            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
-                if SMTP_USE_TLS:
+            smtp_class = smtplib.SMTP_SSL if SMTP_PORT == 465 else smtplib.SMTP
+            with smtp_class(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+                if SMTP_USE_TLS and SMTP_PORT != 465:
                     server.starttls()
                 if SMTP_USERNAME and SMTP_PASSWORD:
                     server.login(SMTP_USERNAME, SMTP_PASSWORD)
                 server.send_message(message)
             return True
         except (smtplib.SMTPException, OSError, ValueError):
+            logger.exception("No se pudo enviar correo SMTP a %s", destinatario)
             return False
 
     api_key = os.environ.get("RESEND_API_KEY")
@@ -130,21 +197,18 @@ def enviar_correo(destinatario, asunto, html):
         response.raise_for_status()
         return True
     except requests.RequestException:
+        logger.exception("No se pudo enviar correo mediante Resend a %s", destinatario)
         return False
 
 
 def actualizar_atrasados():
-    conn = get_conn()
-    with conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute("UPDATE prestamos SET estado='atrasado' WHERE estado='activo' AND fecha_limite < CURRENT_DATE")
-    conn.commit()
-    conn.close()
 
 
 def procesar_notificaciones():
     actualizar_atrasados()
-    conn = get_conn()
-    with conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute("""SELECT p.id, p.fecha_limite, u.nombre, u.email, l.titulo
                       FROM prestamos p JOIN usuarios u ON u.id=p.usuario_id JOIN libros l ON l.id=p.libro_id
                       WHERE p.estado='activo' AND p.fecha_limite=CURRENT_DATE + 2
@@ -152,23 +216,18 @@ def procesar_notificaciones():
         por_vencer = cur.fetchall()
         cur.execute("""SELECT p.id, u.email, u.nombre, l.titulo FROM prestamos p
                       JOIN usuarios u ON u.id=p.usuario_id JOIN libros l ON l.id=p.libro_id
-                      WHERE p.confirmacion_enviada=FALSE""")
+                      WHERE p.estado <> 'devuelto' AND p.confirmacion_enviada=FALSE""")
         confirmaciones = cur.fetchall()
-    conn.close()
     for loan in por_vencer:
         sent = enviar_correo(loan["email"], "Tu préstamo vence pronto", f"<p>Hola {loan['nombre']},</p><p>El préstamo de <strong>{loan['titulo']}</strong> vence el {loan['fecha_limite']}.</p>")
         if sent:
-            conn = get_conn()
-            with conn.cursor() as cur:
+            with get_conn() as conn, conn.cursor() as cur:
                 cur.execute("UPDATE prestamos SET aviso_vencimiento_enviado=TRUE WHERE id=%s", (loan["id"],))
-            conn.commit(); conn.close()
     for loan in confirmaciones:
         sent = enviar_correo(loan["email"], "Préstamo registrado", f"<p>Hola {loan['nombre']},</p><p>Tu préstamo de <strong>{loan['titulo']}</strong> ha sido registrado.</p>")
         if sent:
-            conn = get_conn()
-            with conn.cursor() as cur:
+            with get_conn() as conn, conn.cursor() as cur:
                 cur.execute("UPDATE prestamos SET confirmacion_enviada=TRUE WHERE id=%s", (loan["id"],))
-            conn.commit(); conn.close()
 
 
 def iniciar_tarea_programada():
@@ -177,7 +236,7 @@ def iniciar_tarea_programada():
             try:
                 procesar_notificaciones()
             except Exception:
-                pass
+                logger.exception("Error procesando notificaciones")
             time.sleep(3600)
 
     threading.Thread(target=tarea, daemon=True, name="biblioteca-notificaciones").start()
@@ -187,6 +246,20 @@ ensure_schema()
 iniciar_tarea_programada()
 
 
+@app.errorhandler(psycopg.IntegrityError)
+def handle_integrity_error(error):
+    logger.warning("La operación viola una restricción de datos: %s", error)
+    flash("No se pudo guardar: revisa que los datos no estén duplicados y sean válidos.")
+    return redirect(url_for("index"))
+
+
+@app.errorhandler(ValueError)
+def handle_invalid_value(error):
+    logger.warning("Se recibió un valor inválido: %s", error)
+    flash("Uno o más campos tienen un formato inválido.")
+    return redirect(url_for("index"))
+
+
 def safe_next_url():
     target = request.args.get("next") or request.form.get("next")
     return target if target and target.startswith("/") and not target.startswith("//") else url_for("index")
@@ -194,46 +267,64 @@ def safe_next_url():
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    if "access_token" in session:
+    if session.get("access_token"):
         return redirect(url_for("index"))
     if request.method == "POST":
+        email = request.form["email"].strip().lower()
+        if email not in ALLOWED_EMAILS:
+            flash("Esta cuenta no está autorizada para acceder a la aplicación.")
+            return render_template("login.html", mode="login", next_url=request.args.get("next", ""))
         try:
             response = supabase_auth("token?grant_type=password", {
-                "email": request.form["email"].strip(),
+                "email": email,
                 "password": request.form["password"],
             })
             if response.ok:
                 data = response.json()
+                user = supabase_user(data["access_token"])
+                if not user:
+                    flash("Esta cuenta no está autorizada para acceder a la aplicación.")
+                    return render_template("login.html", mode="login", next_url=request.args.get("next", ""))
                 session.clear()
                 session["access_token"] = data["access_token"]
-                session["user"] = data.get("user", {})
+                session["user"] = user
                 return redirect(safe_next_url())
             flash("Correo o contraseña incorrectos")
         except (requests.RequestException, RuntimeError):
+            logger.exception("Error iniciando sesión con Supabase Auth")
             flash("No se pudo conectar con Supabase Auth")
     return render_template("login.html", mode="login", next_url=request.args.get("next", ""))
 
 
 @app.route("/registro", methods=["GET", "POST"])
 def registro():
-    if "access_token" in session:
+    if session.get("access_token"):
         return redirect(url_for("index"))
     if request.method == "POST":
+        email = request.form["email"].strip().lower()
+        if email not in ALLOWED_EMAILS:
+            flash("El correo no está en la lista de cuentas autorizadas.")
+            return render_template("login.html", mode="register", next_url="")
         try:
             response = supabase_auth("signup", {
-                "email": request.form["email"].strip(),
+                "email": email,
                 "password": request.form["password"],
             })
             if response.ok:
                 data = response.json()
                 if data.get("access_token"):
+                    user = supabase_user(data["access_token"])
+                    if not user:
+                        flash("La cuenta se creó, pero no está autorizada para usar la aplicación.")
+                        return redirect(url_for("login"))
                     session["access_token"] = data["access_token"]
-                    session["user"] = data.get("user", {})
+                    session["user"] = user
                     return redirect(url_for("index"))
                 flash("Cuenta creada. Revisa tu correo para confirmarla y después inicia sesión.")
                 return redirect(url_for("login"))
             flash("No se pudo crear la cuenta. Revisa el correo y la contraseña.")
         except (requests.RequestException, RuntimeError):
+            logger.exception("Error registrando cuenta con Supabase Auth")
             flash("No se pudo conectar con Supabase Auth")
     return render_template("login.html", mode="register", next_url="")
 
@@ -249,7 +340,7 @@ def logout():
                 timeout=5,
             )
         except requests.RequestException:
-            pass
+            logger.exception("No se pudo cerrar la sesión remota en Supabase Auth")
     session.clear()
     return redirect(url_for("login"))
 
@@ -473,15 +564,25 @@ def nuevo_prestamo():
 def devolver_prestamo(prestamo_id):
     conn = get_conn()
     with conn.cursor() as cur:
-        cur.execute("SELECT libro_id,estado FROM prestamos WHERE id=%s", (prestamo_id,)); loan = cur.fetchone()
+        cur.execute(
+            """UPDATE prestamos SET estado='devuelto', fecha_devolucion=%s
+               WHERE id=%s AND estado <> 'devuelto' RETURNING libro_id""",
+            (date.today(), prestamo_id),
+        )
+        returned = cur.fetchone()
         waiting = None
-        if loan and loan["estado"] != "devuelto":
-            cur.execute("UPDATE prestamos SET estado='devuelto',fecha_devolucion=%s WHERE id=%s", (date.today(), prestamo_id))
-            cur.execute("UPDATE libros SET copias_disponibles=copias_disponibles+1 WHERE id=%s", (loan["libro_id"],))
+        if returned:
+            cur.execute(
+                "UPDATE libros SET copias_disponibles=copias_disponibles+1 WHERE id=%s",
+                (returned["libro_id"],),
+            )
             cur.execute("""SELECT r.id,u.email,u.nombre,l.titulo FROM reservas r JOIN usuarios u ON u.id=r.usuario_id
                           JOIN libros l ON l.id=r.libro_id WHERE r.libro_id=%s AND r.estado='activa'
-                          ORDER BY r.fecha_reserva LIMIT 1""", (loan["libro_id"],)); waiting = cur.fetchone()
+                          ORDER BY r.fecha_reserva LIMIT 1""", (returned["libro_id"],)); waiting = cur.fetchone()
     conn.commit(); conn.close()
+    if not returned:
+        flash("El préstamo ya estaba devuelto o no existe")
+        return redirect(url_for("prestamos"))
     if waiting:
         notified = enviar_correo(waiting["email"], "Tu reserva ya está disponible", f"<p>Hola {waiting['nombre']},</p><p>Ya hay una copia disponible de <strong>{waiting['titulo']}</strong>.</p>")
         if notified:
@@ -508,11 +609,13 @@ def recomendaciones():
             resp = requests.post(
                 f"{AGENT_URL}/recomendar",
                 json={"usuario_id": usuario_id, "mensaje": mensaje, "session_id": session_id},
+                headers={"Authorization": f"Bearer {AGENT_SHARED_TOKEN}"},
                 timeout=(5, 60),
             )
             resp.raise_for_status(); resultado = resp.json()
             session_id = resultado.get("session_id") or session_id
-        except Exception as exc:
+        except requests.RequestException:
+            logger.exception("No se pudo consultar el agente de recomendaciones")
             error = "El asistente no está disponible en este momento. Inténtalo de nuevo en unos segundos."
     conn = get_conn()
     with conn.cursor() as cur:

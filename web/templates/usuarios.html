@@ -2,6 +2,7 @@
 {% block content %}
 <div class="page-heading"><div><p class="eyebrow">Comunidad</p><h1>Usuarios</h1><p>Registra y consulta las personas que utilizan la biblioteca.</p></div></div>
 <form class="data-form" method="post" action="{{ url_for('nuevo_usuario') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input name="nombre" placeholder="Nombre" required>
     <input name="email" type="email" placeholder="Email" required>
     <input name="telefono" placeholder="Teléfono">
@@ -14,7 +15,7 @@
         <td>{{ u.id }}</td><td><a href="{{ url_for('historial_usuario', usuario_id=u.id) }}">{{ u.nombre }}</a></td><td>{{ u.email }}</td>
         <td>{{ u.telefono }}</td><td>{{ u.fecha_registro }}</td>
         <td class="row-actions"><a href="{{ url_for('editar_usuario', usuario_id=u.id) }}">Editar</a>
-            <form method="post" action="{{ url_for('eliminar_usuario', usuario_id=u.id) }}" onsubmit="return confirm('¿Eliminar este usuario?');"><button class="button-danger" type="submit">Eliminar</button></form></td>
+            <form method="post" action="{{ url_for('eliminar_usuario', usuario_id=u.id) }}" onsubmit="return confirm('¿Eliminar este usuario?');"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button-danger" type="submit">Eliminar</button></form></td>
     </tr>
     {% endfor %}
  </table>{% else %}<p class="empty">Todavía no hay usuarios registrados.</p>{% endif %}

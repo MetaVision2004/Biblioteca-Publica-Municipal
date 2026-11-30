@@ -5,10 +5,12 @@ El agente recibe el historial de préstamos de un usuario y el catálogo
 disponible, y devuelve una recomendación en lenguaje natural razonada
 sobre géneros/autores que el usuario ya ha leído.
 """
+import asyncio
 import os
+
 import psycopg
-from psycopg.rows import dict_row
 from google.adk.agents import LlmAgent
+from psycopg.rows import dict_row
 
 MODEL_NAME = os.environ.get("ADK_MODEL", "gemini-2.0-flash")
 
@@ -20,7 +22,7 @@ def _get_conn():
     return psycopg.connect(database_url, row_factory=dict_row)
 
 
-def buscar_libros_disponibles(categoria: str, consulta: str) -> dict:
+def _buscar_libros_disponibles(categoria: str, consulta: str) -> dict:
     """Busca en Supabase libros con copias disponibles en tiempo real.
 
     Usa esta herramienta antes de recomendar para no depender de un catálogo
@@ -28,8 +30,7 @@ def buscar_libros_disponibles(categoria: str, consulta: str) -> dict:
     """
     categoria = (categoria or "").strip()
     consulta = (consulta or "").strip()
-    conn = _get_conn()
-    with conn.cursor() as cur:
+    with _get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """SELECT id, titulo, autor, categoria, copias_disponibles
                FROM libros
@@ -41,24 +42,31 @@ def buscar_libros_disponibles(categoria: str, consulta: str) -> dict:
             (categoria, f"%{categoria}%", consulta, f"%{consulta}%", f"%{consulta}%"),
         )
         libros = cur.fetchall()
-    conn.close()
     return {"status": "ok", "libros": [dict(libro) for libro in libros]}
 
 
-def verificar_disponibilidad(titulo: str) -> dict:
+async def buscar_libros_disponibles(categoria: str, consulta: str) -> dict:
+    """Busca libros disponibles por categoría o texto."""
+    return await asyncio.to_thread(_buscar_libros_disponibles, categoria, consulta)
+
+
+def _verificar_disponibilidad(titulo: str) -> dict:
     """Confirma por título que una recomendación sigue disponible."""
-    conn = _get_conn()
-    with conn.cursor() as cur:
+    with _get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """SELECT titulo, autor, categoria, copias_disponibles
                FROM libros WHERE titulo ILIKE %s ORDER BY copias_disponibles DESC LIMIT 1""",
             (titulo.strip(),),
         )
         libro = cur.fetchone()
-    conn.close()
     if not libro:
         return {"status": "not_found", "disponible": False}
     return {"status": "ok", "disponible": libro["copias_disponibles"] > 0, "libro": dict(libro)}
+
+
+async def verificar_disponibilidad(titulo: str) -> dict:
+    """Confirma por título que una recomendación sigue disponible."""
+    return await asyncio.to_thread(_verificar_disponibilidad, titulo)
 
 
 root_agent = LlmAgent(

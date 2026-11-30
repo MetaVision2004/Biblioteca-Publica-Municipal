@@ -3,14 +3,15 @@ services:
     build: ./agent
     container_name: biblioteca_agent
     restart: unless-stopped
-    ports:
-      - "8001:8001"
+    expose:
+      - "8001"
     environment:
       DATABASE_URL: ${DATABASE_URL}
       SUPABASE_URL: ${SUPABASE_URL}
       SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
       ADK_MODEL: ${ADK_MODEL:-gemini-2.0-flash}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      AGENT_SHARED_TOKEN: ${AGENT_SHARED_TOKEN:?Set AGENT_SHARED_TOKEN in .env}
     networks:
       - biblioteca_net
 
@@ -31,7 +32,10 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-Biblioteca Municipal <onboarding@resend.dev>}
-      SECRET_KEY: ${SECRET_KEY:-dev-secret-key}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:?Set ALLOWED_EMAILS in .env}
+      AGENT_SHARED_TOKEN: ${AGENT_SHARED_TOKEN:?Set AGENT_SHARED_TOKEN in .env}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-1}
     ports:
       - "5000:5000"
     depends_on:

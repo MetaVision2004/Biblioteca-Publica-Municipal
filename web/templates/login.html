@@ -4,8 +4,9 @@
 <div class="auth-panel">
     <p class="eyebrow">Acceso seguro</p>
     <h1>{% if mode == 'register' %}Crear cuenta{% else %}Iniciar sesión{% endif %}</h1>
-    <p>{% if mode == 'register' %}Regístrate con tu correo para acceder a la gestión de la biblioteca.{% else %}Accede para administrar usuarios, libros y préstamos.{% endif %}</p>
+    <p>{% if mode == 'register' %}Solo los correos autorizados por la biblioteca pueden crear una cuenta.{% else %}Accede para administrar usuarios, libros y préstamos.{% endif %}</p>
     <form class="data-form auth-form" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
         <label>Correo electrónico<input name="email" type="email" autocomplete="email" required></label>
         <label>Contraseña<input name="password" type="password" minlength="6" autocomplete="{% if mode == 'register' %}new-password{% else %}current-password{% endif %}" required></label>

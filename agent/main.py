@@ -1,14 +1,16 @@
 import asyncio
 import logging
 import os
+import secrets
+
 import psycopg
-from psycopg.rows import dict_row
 import uvicorn
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
 from dotenv import load_dotenv
+from fastapi import FastAPI, Header, HTTPException
 from google.adk.runners import InMemoryRunner
 from google.genai import types
+from psycopg.rows import dict_row
+from pydantic import BaseModel
 
 from agent import root_agent
 
@@ -17,6 +19,9 @@ load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 app = FastAPI(title="Agente de Recomendación - Biblioteca")
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
+AGENT_SHARED_TOKEN = os.environ.get("AGENT_SHARED_TOKEN", "")
+if len(AGENT_SHARED_TOKEN) < 32:
+    raise RuntimeError("AGENT_SHARED_TOKEN debe configurarse con al menos 32 caracteres aleatorios")
 logger = logging.getLogger(__name__)
 
 runner = InMemoryRunner(agent=root_agent, app_name="biblioteca_agent")
@@ -35,8 +40,7 @@ def get_conn():
 
 
 def construir_contexto(usuario_id: int) -> str:
-    conn = get_conn()
-    with conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT nombre FROM usuarios WHERE id = %s", (usuario_id,))
         usuario = cur.fetchone()
 
@@ -47,8 +51,6 @@ def construir_contexto(usuario_id: int) -> str:
             (usuario_id,),
         )
         historial = cur.fetchall()
-
-    conn.close()
 
     nombre = usuario["nombre"] if usuario else "Usuario desconocido"
     historial_txt = (
@@ -63,8 +65,7 @@ def construir_contexto(usuario_id: int) -> str:
 
 
 def recomendacion_respaldo(usuario_id: int) -> str:
-    conn = get_conn()
-    with conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT categoria, autor FROM prestamos p JOIN libros l ON l.id = p.libro_id WHERE p.usuario_id = %s",
             (usuario_id,),
@@ -74,7 +75,6 @@ def recomendacion_respaldo(usuario_id: int) -> str:
             "SELECT titulo, autor, categoria FROM libros WHERE copias_disponibles > 0 ORDER BY titulo"
         )
         catalogo = cur.fetchall()
-    conn.close()
 
     categorias = {item["categoria"] for item in historial if item["categoria"]}
     autores = {item["autor"] for item in historial if item["autor"]}
@@ -103,26 +103,40 @@ def health():
 
 
 @app.post("/recomendar")
-async def recomendar(req: RecomendarRequest):
+async def recomendar(
+    req: RecomendarRequest,
+    authorization: str | None = Header(default=None),
+):
+    if not AGENT_SHARED_TOKEN:
+        raise HTTPException(status_code=503, detail="El agente no está configurado")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="No autorizado")
+    supplied_token = authorization[len("Bearer "):]
+    if not secrets.compare_digest(
+        supplied_token.encode("utf-8"), AGENT_SHARED_TOKEN.encode("utf-8")
+    ):
+        raise HTTPException(status_code=401, detail="No autorizado")
+
     if not os.environ.get("GOOGLE_API_KEY"):
         return {
             "recomendacion": "El asistente de IA no está disponible ahora. "
-            + recomendacion_respaldo(req.usuario_id),
+            + await asyncio.to_thread(recomendacion_respaldo, req.usuario_id),
             "session_id": req.session_id,
         }
 
-    prompt = construir_contexto(req.usuario_id) + f"\n\nPetición actual del usuario: {req.mensaje}"
+    prompt = await asyncio.to_thread(construir_contexto, req.usuario_id)
+    prompt += f"\n\nPetición actual del usuario: {req.mensaje}"
 
+    texto_final = ""
     for attempt in range(2):
         try:
             if req.session_id and attempt == 0:
-                try:
-                    session = await runner.session_service.get_session(
-                        app_name="biblioteca_agent",
-                        user_id=str(req.usuario_id),
-                        session_id=req.session_id,
-                    )
-                except Exception:
+                session = await runner.session_service.get_session(
+                    app_name="biblioteca_agent",
+                    user_id=str(req.usuario_id),
+                    session_id=req.session_id,
+                )
+                if not session:
                     session = await runner.session_service.create_session(
                         app_name="biblioteca_agent", user_id=str(req.usuario_id)
                     )
@@ -149,14 +163,14 @@ async def recomendar(req: RecomendarRequest):
     else:
         return {
             "recomendacion": "El asistente no está disponible en este momento. "
-            + recomendacion_respaldo(req.usuario_id),
+            + await asyncio.to_thread(recomendacion_respaldo, req.usuario_id),
             "session_id": req.session_id,
         }
 
     if not texto_final:
         return {
             "recomendacion": "El asistente de IA no está disponible ahora. "
-            + recomendacion_respaldo(req.usuario_id),
+            + await asyncio.to_thread(recomendacion_respaldo, req.usuario_id),
             "session_id": req.session_id,
         }
 

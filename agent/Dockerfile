@@ -9,4 +9,7 @@ COPY . .
 
 EXPOSE 8001
 
+RUN adduser --disabled-password --gecos "" --uid 10001 appuser
+USER appuser
+
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001"]

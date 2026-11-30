@@ -10,4 +10,7 @@ COPY . .
 EXPOSE 5000
 ENV FLASK_APP=app.py
 
-CMD ["python", "app.py"]
+RUN adduser --disabled-password --gecos "" --uid 10001 appuser
+USER appuser
+
+CMD ["gunicorn", "--workers", "1", "--threads", "4", "--bind", "0.0.0.0:5000", "app:app"]

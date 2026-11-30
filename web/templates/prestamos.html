@@ -2,6 +2,7 @@
 {% block content %}
 <div class="page-heading"><div><p class="eyebrow">Circulación</p><h1>Préstamos</h1><p>Controla entregas, fechas límite y devoluciones del catálogo.</p></div></div>
 <form class="data-form" method="post" action="{{ url_for('nuevo_prestamo') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <select name="usuario_id" required>
         <option value="">-- Usuario --</option>
         {% for u in usuarios %}
@@ -31,6 +32,7 @@
         <td>
             {% if p.estado != 'devuelto' %}
             <form method="post" action="{{ url_for('devolver_prestamo', prestamo_id=p.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button type="submit">Marcar devuelto</button>
             </form>
             {% endif %}

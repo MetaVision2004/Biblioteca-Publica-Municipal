@@ -20,7 +20,7 @@
             <a href="{{ url_for('recomendaciones') }}">Asistente IA</a>
             {% if session.get('user') %}
             <span class="user-chip">{{ session['user'].get('email', 'Cuenta') }}</span>
-            <form class="logout-form" method="post" action="{{ url_for('logout') }}"><button class="button-quiet" type="submit">Salir</button></form>
+            <form class="logout-form" method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button-quiet" type="submit">Salir</button></form>
             {% endif %}
         </div>
     </nav>

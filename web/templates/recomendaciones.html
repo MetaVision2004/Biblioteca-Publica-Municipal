@@ -4,6 +4,7 @@
 <div class="agent-note"><strong>Atención personalizada:</strong> el asistente analiza los datos completos de cada usuario y no recomienda ejemplares agotados.</div>
 
 <form class="data-form recommendation-form" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <select name="usuario_id" required>
         <option value="">-- Selecciona un usuario --</option>
         {% for u in usuarios %}

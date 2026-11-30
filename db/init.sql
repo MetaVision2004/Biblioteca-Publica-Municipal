@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS libros (
     categoria VARCHAR(100),
     isbn VARCHAR(20) UNIQUE,
     copias_totales INTEGER NOT NULL DEFAULT 1 CHECK (copias_totales > 0),
-    copias_disponibles INTEGER NOT NULL DEFAULT 1 CHECK (copias_disponibles >= 0)
+    copias_disponibles INTEGER NOT NULL DEFAULT 1
+        CHECK (copias_disponibles >= 0 AND copias_disponibles <= copias_totales)
 );
 
 CREATE TABLE IF NOT EXISTS prestamos (
@@ -34,9 +35,23 @@ CREATE TABLE IF NOT EXISTS reservas (
     usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
     libro_id INTEGER NOT NULL REFERENCES libros(id),
     fecha_reserva TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    estado VARCHAR(20) NOT NULL DEFAULT 'activa' CHECK (estado IN ('activa', 'notificada', 'cancelada')),
-    UNIQUE (usuario_id, libro_id, estado)
+    estado VARCHAR(20) NOT NULL DEFAULT 'activa' CHECK (estado IN ('activa', 'notificada', 'cancelada'))
 );
+
+ALTER TABLE libros DROP CONSTRAINT IF EXISTS libros_copias_disponibles_check;
+UPDATE libros SET copias_disponibles = copias_totales
+    WHERE copias_disponibles > copias_totales;
+ALTER TABLE libros ADD CONSTRAINT libros_copias_disponibles_check
+    CHECK (copias_disponibles >= 0 AND copias_disponibles <= copias_totales);
+
+ALTER TABLE reservas DROP CONSTRAINT IF EXISTS reservas_usuario_id_libro_id_estado_key;
+CREATE UNIQUE INDEX IF NOT EXISTS reservas_usuario_libro_activa_key
+    ON reservas (usuario_id, libro_id) WHERE estado = 'activa';
+
+ALTER TABLE usuarios ENABLE ROW LEVEL SECURITY;
+ALTER TABLE libros ENABLE ROW LEVEL SECURITY;
+ALTER TABLE prestamos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reservas ENABLE ROW LEVEL SECURITY;
 
 INSERT INTO libros (titulo, autor, categoria, isbn, copias_totales, copias_disponibles)
 SELECT * FROM (VALUES
