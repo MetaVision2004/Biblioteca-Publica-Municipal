@@ -6,9 +6,9 @@ services:
     expose:
       - "8001"
     environment:
-      DATABASE_URL: ${DATABASE_URL}
-      SUPABASE_URL: ${SUPABASE_URL}
-      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL in .env}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?Set SUPABASE_ANON_KEY in .env}
       ADK_MODEL: ${ADK_MODEL:-gemini-2.0-flash}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
       AGENT_SHARED_TOKEN: ${AGENT_SHARED_TOKEN:?Set AGENT_SHARED_TOKEN in .env}
@@ -20,9 +20,9 @@ services:
     container_name: biblioteca_web
     restart: unless-stopped
     environment:
-      DATABASE_URL: ${DATABASE_URL}
-      SUPABASE_URL: ${SUPABASE_URL}
-      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL in .env}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?Set SUPABASE_ANON_KEY in .env}
       AGENT_URL: http://agent:8001
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}

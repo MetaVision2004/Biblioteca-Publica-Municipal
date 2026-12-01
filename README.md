@@ -28,6 +28,10 @@ Supabase PostgreSQL como base de datos administrada.
 cp .env.example .env
 ```
 
+En Windows PowerShell, usa `Copy-Item .env.example .env`. Docker Compose lee
+`.env`, no `.env.example`; edita ese archivo y reemplaza los valores de ejemplo
+antes de ejecutar `docker compose up --build`.
+
 Genera dos secretos distintos con
 `python -c "import secrets; print(secrets.token_hex(32))"` y configura
 `SECRET_KEY` y `AGENT_SHARED_TOKEN` en `.env`; añade también las cuentas de
